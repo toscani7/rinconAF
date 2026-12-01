@@ -1819,17 +1819,29 @@ function vigilarVideo(v){
 const urlPublica = path => sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
 /* Links temporales de "media": el bucket es privado. Lo guardado (link de perfil o ruta de posteo) solo identifica el archivo;
    para mostrarlo se pide un link temporal, si la regla del servidor deja ver ese archivo. */
-const VIGENCIA = 3600, firmadas = new Map(), venceFirma = new Map(), pedidasAnt = new Set();   // ruta -> link temporal / cuándo vence
+const VIGENCIA = 7 * 86400, RENOVAR = 86400, firmadas = new Map(), venceFirma = new Map(), pedidasAnt = new Set();   // ruta -> link temporal / cuándo vence
+/* Los links temporales se guardan en este equipo (por cuenta) y se reusan hasta 1 día antes de vencer:
+   si el link es el mismo, el navegador usa la copia que ya bajó y no se gasta transferencia de Supabase. */
+let firmasDe = null;
+const llaveFirmas = u => 'rinconaf_firmas_' + u;
+function cargarFirmas(){ let u = 'visita'; try { u = perfil()?.uid || 'visita'; } catch {}
+  if (firmasDe === u) return; firmasDe = u; firmadas.clear(); venceFirma.clear();
+  try { const g = JSON.parse(localStorage.getItem(llaveFirmas(u))) || {}, lim = Date.now() + RENOVAR * 1000;
+    for (const r in g){ const x = g[r]; if (Array.isArray(x) && typeof x[0] === 'string' && x[1] > lim){ firmadas.set(r, x[0]); venceFirma.set(r, x[1]); } } } catch {} }
+function guardarFirmas(){ if (!firmasDe) return; try { const ahora = Date.now(), o = {};
+    [...venceFirma.entries()].filter(([, v]) => v > ahora).sort((a, b) => b[1] - a[1]).slice(0, 1500).forEach(([r, v]) => { o[r] = [firmadas.get(r), v]; });
+    localStorage.setItem(llaveFirmas(firmasDe), JSON.stringify(o)); } catch {} }
 const rutaMedia = v => { if (typeof v !== 'string' || !v) return '';
   const pre = String(CFG.supabaseUrl || '').replace(/\/+$/, '') + '/storage/v1/object/public/' + BUCKET + '/';
   const r = v.startsWith(pre) ? v.slice(pre.length) : v; return /^[0-9a-f-]{36}\/[A-Za-z0-9._-]+$/.test(r) ? r : ''; };
-const ver = v => { const r = rutaMedia(v); return r ? (firmadas.get(r) || urlPublica(r)) : ''; };   // sin link temporal: el público (sirve mientras el bucket sea público)
+const ver = v => { const r = rutaMedia(v); if (!r) return ''; cargarFirmas(); return firmadas.get(r) || urlPublica(r); };   // sin link temporal: el público (sirve mientras el bucket sea público)
 // Solo se pide link nuevo para lo que no tiene o le quedan menos de 15 minutos: mismo link = el navegador no vuelve a bajar todo
-async function firmar(lista){ const rutas = [...new Set(lista.map(rutaMedia).filter(Boolean))].filter(r => !(venceFirma.get(r) > Date.now() + 15 * 60 * 1000));
+async function firmar(lista){ cargarFirmas(); const rutas = [...new Set(lista.map(rutaMedia).filter(Boolean))].filter(r => !(venceFirma.get(r) > Date.now() + RENOVAR * 1000));
   for (let i = 0; i < rutas.length; i += 100){
     let data, error; try { ({data, error} = await sb.storage.from(BUCKET).createSignedUrls(rutas.slice(i, i + 100), VIGENCIA)); } catch (er){ error = er; }
     if (error){ console.error('links temporales', error); continue; }               // si falla, la página sigue andando (usa el link público)
-    (data || []).forEach(d => { if (d && !d.error && d.signedUrl && d.path){ firmadas.set(d.path, d.signedUrl); venceFirma.set(d.path, Date.now() + VIGENCIA * 1000); } }); } }
+    (data || []).forEach(d => { if (d && !d.error && d.signedUrl && d.path){ firmadas.set(d.path, d.signedUrl); venceFirma.set(d.path, Date.now() + VIGENCIA * 1000); } }); }
+  if (rutas.length) guardarFirmas(); }
 async function firmarDeNuevo(v){ const r = rutaMedia(v); if (!r) return ''; venceFirma.delete(r); await firmar([r]); return ver(r); }
 const esVideoFondo = u => typeof u === 'string' && /\.(mp4|webm|mov|m4v)$/i.test(u);
 // Fondos por link: solo archivos de Pinterest, Giphy e Imgur (los resuelve la función «fondo-link» a partir del link del pin)
@@ -1853,7 +1865,7 @@ const rutasDePerfil = p => { const yo = perfil(), todas = !yo || p.uid === yo.ui
 setInterval(() => { if (sesion && firmadas.size) firmar([...firmadas.keys()]); }, 10 * 60 * 1000);   // renueva solo los que están por vencer
 async function subirArchivo(blob, ext){
   const path = `${sesion}/${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
-  const {error} = await sb.storage.from(BUCKET).upload(path, blob, {contentType: blob.type || undefined, upsert:false});
+  const {error} = await sb.storage.from(BUCKET).upload(path, blob, {contentType: blob.type || undefined, upsert:false, cacheControl:'31536000'});
   if (error) throw error; return path; }
 // Fotos: se achican en el celu antes de subir (JPEG, lado máximo según el uso)
 async function subirImagen(file, max){ const {blob, ext} = await prepararImagen(file, max, .82); const path = await subirArchivo(blob, ext); await firmar([path]); return urlPublica(path); }
@@ -2939,7 +2951,7 @@ function armarComposer(c){
       est.textContent = esVideo ? `subiendo video (${mb(vid.size)})…` : esGif(f) ? `subiendo el GIF (${mb(f.size)})…` : 'achicando y subiendo la foto…';
       const blob = esVideo ? await indiceAdelante(await limpiarUbicacion(vid)) : esGif(f) ? comoGif(f) : await achicarBlob(f, MAX_FOTO_LADO, .8);
       const path = `${c.id}/${sesion}/${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
-      const {error} = await sb.storage.from(BUCKET_CHAT).upload(path, blob, {contentType: blob.type || undefined, upsert:false}); if (error) throw error;
+      const {error} = await sb.storage.from(BUCKET_CHAT).upload(path, blob, {contentType: blob.type || undefined, upsert:false, cacheControl:'31536000'}); if (error) throw error;
       const texto = $('#chat-txt').value.trim(); $('#chat-txt').value = ''; est.textContent = '';
       enviarPrivado(c, {tipo: esVideo ? 'video' : 'imagen', texto: texto || null, adjunto_path:path, adjunto_mime:blob.type || null, adjunto_peso:blob.size});
     } catch (er){ console.error(er); est.textContent = 'no se pudo subir el archivo. probá de nuevo.'; } finally { if (ac) ac.close().catch(() => {}); } };
@@ -3102,7 +3114,7 @@ function pintarGrupo(yo){
 }
 const salirDeLaVista = g => { delete msgsPriv[g.id]; grupos = grupos.filter(q => q.id !== g.id); chatCon = null; infoAbierta = false; location.hash = '#chat'; pintarChat(); };
 async function subirFotoGrupo(g, f){ const gif = esGif(f), blob = gif ? comoGif(f) : await achicarBlob(f, 300, .85), path = `${g.id}/${sesion}/${Date.now()}-${Math.random().toString(36).slice(2,8)}.${gif ? 'gif' : 'jpg'}`;
-  const {error} = await sb.storage.from(BUCKET_CHAT).upload(path, blob, {contentType: gif ? 'image/gif' : 'image/jpeg', upsert:false}); if (error) throw error; return path; }
+  const {error} = await sb.storage.from(BUCKET_CHAT).upload(path, blob, {contentType: gif ? 'image/gif' : 'image/jpeg', upsert:false, cacheControl:'31536000'}); if (error) throw error; return path; }
 
 /* Info del grupo: el admin cambia nombre y foto, suma amigos suyos y saca gente; todos pueden salir */
 function pintarInfoGrupo(g, yo){
@@ -3973,7 +3985,7 @@ async function cargarSemana(){ if (!sb || !perfil()) return;
   if (!$('#modal-semana').hidden && semModo === 'postular') pintarPostulacion($('#sem-cont'));
   avisarSemana(); }
 const mediaSemana = (p, f) => esVideoUrl(f.img)
-  ? `<video src="${esc(ver(f.img))}" muted loop playsinline autoplay preload="metadata" aria-label="${esc(f.titulo || 'video de ' + p.apodo)}"></video>`
+  ? `<video src="${esc(ver(f.img))}#t=0.1" muted loop playsinline controls preload="metadata" aria-label="${esc(f.titulo || 'video de ' + p.apodo)}"></video>`
   : `<img src="${esc(ver(f.img))}" alt="${esc(f.titulo || 'posteo de ' + p.apodo)}" loading="lazy">`;
 const DIA_SEM = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
 const diaDe = t => DIA_SEM[new Date(t - 3 * 3600000).getUTCDay()];
@@ -4185,7 +4197,7 @@ function seguirEntrando(){
   const sec = location.hash.slice(1).split('/')[0];   // si recargaste la página, te quedás donde estabas
   if (!perfil().nuevo && PANT.includes(sec) && sec !== 'entrada') mostrar();
   else if (location.hash === '#perfil') mostrar(); else location.hash = '#perfil'; }
-async function salir(){ if (LL.id || LL.pc) llColgar(); llCerrarEntrante(); await guardarYa(); await soltarPush(); cerrarChat(); firmadas.clear(); STK.info.clear(); STK.mios = []; STK.cargados = false; borrarDatosLocalesViejos(); if (sb) await sb.auth.signOut(); sesion = null; viendo = null; usuarios = {}; feed = []; document.documentElement.removeAttribute('style'); document.body.className = ''; document.body.dataset.cajas = 'simple';
+async function salir(){ if (LL.id || LL.pc) llColgar(); llCerrarEntrante(); await guardarYa(); await soltarPush(); cerrarChat(); try { if (firmasDe) localStorage.removeItem(llaveFirmas(firmasDe)); } catch {} firmasDe = null; firmadas.clear(); venceFirma.clear(); STK.info.clear(); STK.mios = []; STK.cargados = false; borrarDatosLocalesViejos(); if (sb) await sb.auth.signOut(); sesion = null; viendo = null; usuarios = {}; feed = []; document.documentElement.removeAttribute('style'); document.body.className = ''; document.body.dataset.cajas = 'simple';
   cerrarEd(); tab('entrar'); $$('#entrada input').forEach(i => { if (i.type === 'checkbox') i.checked = false; else i.value = ''; }); $$('#entrada .msg').forEach(m => m.className = 'msg'); location.hash = '#entrada'; }
 
 /* ---------- Legal: mayoría de edad y aceptación de documentos ----------
