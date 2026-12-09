@@ -2552,7 +2552,7 @@ function alertaEd(t){ const a = $('#ed-aviso'); if (a){ a.textContent = t; a.hid
 function cambiar(k, v, re){ const p = perfil(); p[k] = v; p.nuevo = false; if (!guardar()) return; viendo = p; aplicar(p); pintar(); if (re) pintarEd(); }
 function achicar(file, max, q = .82){ return new Promise((ok, mal) => { const fr = new FileReader();
   fr.onload = () => { const im = new Image(); im.onload = () => { const k = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas');
-    c.width = Math.round(im.width*k); c.height = Math.round(im.height*k); c.getContext('2d').drawImage(im,0,0,c.width,c.height); ok(c.toDataURL('image/jpeg', q)); };
+    c.width = Math.round(im.width*k); c.height = Math.round(im.height*k); const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(im,0,0,c.width,c.height); ok(c.toDataURL('image/jpeg', q)); };
     im.onerror = mal; im.src = fr.result; }; fr.onerror = mal; fr.readAsDataURL(file); }); }
 const ed = $('#editor');
 ed.addEventListener('click', e => { const t = e.target.closest('button'); if (!t) return; const p = perfil();
@@ -2693,7 +2693,7 @@ function cargarMedia(el){ const k = el.dataset.media; const usar = u => { const 
   media.traer(k).then(b => { if (!b){ el.textContent = 'archivo no disponible'; return; } const u = URL.createObjectURL(b); urlsMedia.set(k, u); usar(u); }).catch(() => el.textContent = 'no se pudo cargar'); }
 function achicarBlob(file, max, q = .8){ return new Promise((ok, mal) => { const u = URL.createObjectURL(file), im = new Image();
   im.onload = () => { const k = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas');
-    c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);   // fondo blanco: un PNG transparente no queda negro al pasarlo a JPG
     URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : mal(), 'image/jpeg', q); };
   im.onerror = () => { URL.revokeObjectURL(u); mal(); }; im.src = u; }); }
 const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
