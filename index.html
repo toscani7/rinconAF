@@ -1868,7 +1868,14 @@ async function subirArchivo(blob, ext){
   const {error} = await sb.storage.from(BUCKET).upload(path, blob, {contentType: blob.type || undefined, upsert:false, cacheControl:'31536000'});
   if (error) throw error; return path; }
 // Fotos: se achican en el celu antes de subir (JPEG, lado máximo según el uso)
-async function subirImagen(file, max){ const {blob, ext} = await prepararImagen(file, max, .82); const path = await subirArchivo(blob, ext); await firmar([path]); return urlPublica(path); }
+// Si algo se cuelga (foto enorme que el celu no logra procesar, conexión que se corta), se corta con un aviso en vez de quedar "subiendo…" para siempre
+const conTiempo = (pr, ms, aviso) => { let t; return Promise.race([pr, new Promise((_, mal) => { t = setTimeout(() => mal(Object.assign(new Error('tiempo'), {aviso})), ms); })]).finally(() => clearTimeout(t)); };
+const AVISO_PREPARAR = 'Tu celu no pudo preparar esa foto (puede ser muy pesada). Probá con otra, o sacale una captura de pantalla y subí la captura.';
+const AVISO_SUBIDA = 'La subida tardó demasiado. Revisá tu conexión (wifi o datos) y probá de nuevo.';
+async function subirImagen(file, max, avisar){ avisar?.('preparando la foto…');
+  const {blob, ext} = await conTiempo(prepararImagen(file, max, .82), 40000, AVISO_PREPARAR);
+  avisar?.(`subiendo la foto (${mb(blob.size)})…`);
+  const path = await conTiempo(subirArchivo(blob, ext), 120000, AVISO_SUBIDA); await firmar([path]); return urlPublica(path); }
 // GIFs: se suben tal cual (si se pasaran a JPG perderían la animación)
 const MAX_GIF_MB = 10, MAX_GIF_PERFIL_MB = 5;
 const esGif = f => !!f && (f.type === 'image/gif' || /\.gif$/i.test(f.name || ''));
@@ -2415,7 +2422,7 @@ $('#subir-form').onsubmit = async e => { e.preventDefault(); const p = perfil();
   const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
   let img; try {
     if (diaVid) img = await subirVideoDelDia(fotoNueva, diaVid);
-    else { msg('#subir-msg', esGif(fotoNueva) ? 'subiendo el GIF…' : 'subiendo la foto…', 'ok'); img = await subirImagen(fotoNueva, 1000); } }
+    else { msg('#subir-msg', esGif(fotoNueva) ? 'subiendo el GIF…' : 'preparando la foto…', 'ok'); img = await subirImagen(fotoNueva, 1000, t => { if (!esGif(fotoNueva)) msg('#subir-msg', t, 'ok'); }); } }
   catch (er){ btn.disabled = false; console.error(er); return msg('#subir-msg', er.aviso || 'No se pudo subir. Probá de nuevo.'); }
   btn.disabled = false;
   p.fotos.push({img, titulo:$('#subir-titulo').value.trim(), texto:$('#subir-texto').value.trim(), cuando:Date.now(), firmas:[], likes:[]}); p.nuevo = false;
@@ -2694,8 +2701,8 @@ function cargarMedia(el){ const k = el.dataset.media; const usar = u => { const 
 function achicarBlob(file, max, q = .8){ return new Promise((ok, mal) => { const u = URL.createObjectURL(file), im = new Image();
   im.onload = () => { const k = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas');
     c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);   // fondo blanco: un PNG transparente no queda negro al pasarlo a JPG
-    URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : mal(), 'image/jpeg', q); };
-  im.onerror = () => { URL.revokeObjectURL(u); mal(); }; im.src = u; }); }
+    URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : mal(Object.assign(new Error('foto'), {aviso:AVISO_PREPARAR})), 'image/jpeg', q); };
+  im.onerror = () => { URL.revokeObjectURL(u); mal(Object.assign(new Error('foto'), {aviso:AVISO_PREPARAR})); }; im.src = u; }); }
 const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
 
 /* ---------- Chat ----------
